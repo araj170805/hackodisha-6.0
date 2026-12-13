@@ -85,6 +85,7 @@ export class LandmarkExtractor {
   private poseLandmarker: PoseLandmarker | null = null;
   private lumaCanvas: HTMLCanvasElement | null = null;
   private lumaCtx: CanvasRenderingContext2D | null = null;
+  private lastTimestampMs = 0;
   private readonly options: Required<LandmarkExtractorOptions>;
 
   constructor(options: LandmarkExtractorOptions = {}) {
@@ -157,14 +158,20 @@ export class LandmarkExtractor {
     frame: LandmarkFrame;
     quality: QualityHint;
     extractMs: number;
+    leftHandConfidence?: number;
+    rightHandConfidence?: number;
   } {
     if (!this.handLandmarker || !this.poseLandmarker) {
       throw new Error('LandmarkExtractor.init() must be called before extract()');
     }
 
+    // MediaPipe VIDEO mode requires strictly monotonically increasing timestamps.
+    const safeTs = Math.max(Math.round(timestampMs), this.lastTimestampMs + 1);
+    this.lastTimestampMs = safeTs;
+
     const t0 = performance.now();
-    const handRes = this.handLandmarker.detectForVideo(video, timestampMs);
-    const poseRes = this.poseLandmarker.detectForVideo(video, timestampMs);
+    const handRes = this.handLandmarker.detectForVideo(video, safeTs);
+    const poseRes = this.poseLandmarker.detectForVideo(video, safeTs);
     const luma = this.sampleLuma(video);
     const extractMs = performance.now() - t0;
 
@@ -175,31 +182,45 @@ export class LandmarkExtractor {
 
     let leftHand: Point3D[] | null = null;
     let rightHand: Point3D[] | null = null;
+    let leftHandConfidence: number | undefined;
+    let rightHandConfidence: number | undefined;
 
     for (let i = 0; i < handRes.landmarks.length; i++) {
       const pts = mapHandPoints(handRes.landmarks[i]);
       if (!pts) continue;
-      const category = handRes.handedness[i]?.[0]?.categoryName?.toLowerCase();
+      const handednessInfo = handRes.handedness[i]?.[0];
+      const category = handednessInfo?.categoryName?.toLowerCase();
+      const score = typeof handednessInfo?.score === 'number' ? handednessInfo.score : undefined;
       if (category === 'left' && !leftHand) {
         leftHand = pts;
+        leftHandConfidence = score;
       } else if (category === 'right' && !rightHand) {
         rightHand = pts;
+        rightHandConfidence = score;
       } else if (!leftHand) {
         leftHand = pts;
+        leftHandConfidence = score;
       } else if (!rightHand) {
         rightHand = pts;
+        rightHandConfidence = score;
       }
     }
 
     const frame: LandmarkFrame = {
-      tMs: timestampMs,
+      tMs: safeTs,
       pose,
       leftHand,
       rightHand,
       ...(luma !== undefined ? { luma } : {}),
     };
     const quality = assessFrameQuality(frame, this.options.darkLumaThreshold);
-    return { frame, quality, extractMs };
+    return {
+      frame,
+      quality,
+      extractMs,
+      ...(leftHandConfidence !== undefined ? { leftHandConfidence } : {}),
+      ...(rightHandConfidence !== undefined ? { rightHandConfidence } : {}),
+    };
   }
 
   close(): void {
@@ -209,5 +230,6 @@ export class LandmarkExtractor {
     this.poseLandmarker = null;
     this.lumaCanvas = null;
     this.lumaCtx = null;
+    this.lastTimestampMs = 0;
   }
 }

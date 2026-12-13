@@ -17,7 +17,15 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate, useParams } from "react-router-dom";
-import type { Candidate, Decision, QualityHint, SignalCareRecognizer } from "@signalcare/recognition";
+import type {
+  Candidate,
+  Decision,
+  FrameDetectionEvent,
+  Point3D,
+  QualityHint,
+  SegmentationState,
+  SignalCareRecognizer,
+} from "@signalcare/recognition";
 import { AuthForm } from "../components/AuthForm";
 import { Brand, ConnectionStatus, DemoNotice, EmptyState, NetworkStatus, Notice, StatusTag } from "../components/ui";
 import { useConnectivity } from "../hooks/useConnectivity";
@@ -31,13 +39,28 @@ const isDemoMode = import.meta.env.DEV && import.meta.env.VITE_DEMO_MODE !== "fa
 const LABELS: Record<string, { en: string; hi: string }> = {
   PAIN: { en: "Pain", hi: "दर्द" },
   HELP: { en: "I need help", hi: "मुझे मदद चाहिए" },
+  CHEST: { en: "Chest pain", hi: "सीने में दर्द" },
+  STOMACH: { en: "Stomach pain", hi: "पेट दर्द" },
+  HEAD: { en: "Headache", hi: "सिरदर्द" },
   BREATHLESS: { en: "Breathing difficulty", hi: "साँस लेने में कठिनाई" },
   FEVER: { en: "Fever", hi: "बुखार" },
   VOMIT: { en: "Nausea or vomiting", hi: "उल्टी या मतली" },
+  YES: { en: "Yes", hi: "हाँ" },
+  NO: { en: "No", hi: "नहीं" },
   BLEEDING: { en: "Bleeding", hi: "खून बहना" },
   DIZZY: { en: "Dizziness", hi: "चक्कर" },
+  BACK: { en: "Back pain", hi: "पीठ दर्द" },
   COUGH: { en: "Cough", hi: "खाँसी" },
   WEAKNESS: { en: "Weakness", hi: "कमज़ोरी" },
+  DOCTOR: { en: "Need a doctor", hi: "डॉक्टर चाहिए" },
+  WATER: { en: "Water", hi: "पानी" },
+  MEDICINE: { en: "Medicine", hi: "दवाई" },
+  ALLERGY: { en: "Allergy", hi: "एलर्जी" },
+  DIABETES: { en: "Diabetes", hi: "मधुमेह" },
+  "BLOOD-PRESSURE": { en: "Blood pressure", hi: "रक्तचाप" },
+  PREGNANT: { en: "Pregnant", hi: "गर्भवती" },
+  TODAY: { en: "Today", hi: "आज" },
+  YESTERDAY: { en: "Yesterday", hi: "कल" },
   OTHER: { en: "Something else", hi: "कुछ और" },
 };
 
@@ -134,6 +157,133 @@ const COPY = {
   },
 } as const;
 
+const HAND_CONNECTIONS: ReadonlyArray<readonly [number, number]> = [
+  [0, 1], [1, 2], [2, 3], [3, 4],
+  [0, 5], [5, 6], [6, 7], [7, 8],
+  [5, 9], [9, 10], [10, 11], [11, 12],
+  [9, 13], [13, 14], [14, 15], [15, 16],
+  [13, 17], [0, 17], [17, 18], [18, 19], [19, 20],
+];
+
+// Pose indices correspond to shared/vocabulary.json: [0:nose, 1:L_shoulder, 2:R_shoulder, 3:L_elbow, 4:R_elbow, 5:L_wrist, 6:R_wrist]
+const POSE_CONNECTIONS: ReadonlyArray<readonly [number, number]> = [
+  [1, 2], [1, 3], [3, 5], [2, 4], [4, 6],
+];
+
+interface DetectionStatus {
+  leftHand: boolean;
+  rightHand: boolean;
+  pose: boolean;
+  segmentationState: SegmentationState;
+  leftConfidence?: number;
+  rightConfidence?: number;
+  segmentFrameCount: number;
+  isClassifying: boolean;
+}
+
+const EMPTY_DETECTION_STATUS: DetectionStatus = {
+  leftHand: false,
+  rightHand: false,
+  pose: false,
+  segmentationState: "IDLE",
+  segmentFrameCount: 0,
+  isClassifying: false,
+};
+
+function formatCameraError(err: unknown, fallback: string): string {
+  if (!(err instanceof Error)) return fallback;
+  if (err.name === "NotAllowedError" || err.name === "PermissionDeniedError") {
+    return err.message.toLowerCase().includes("denied")
+      ? err.message
+      : "Camera permission was denied. Allow camera access in browser settings or use tap input.";
+  }
+  if (err.name === "NotFoundError" || err.name === "DevicesNotFoundError") {
+    return "No camera was found on this device. Connect a camera or use manual tap input.";
+  }
+  if (err.name === "NotReadableError" || err.name === "TrackStartError") {
+    return "Camera is already in use by another app or tab. Close it and try again.";
+  }
+  if (err.name === "OverconstrainedError") {
+    return "Camera does not support the requested resolution. Try another camera or use tap input.";
+  }
+  return err.message || fallback;
+}
+
+function drawLandmarksOverlay(
+  canvas: HTMLCanvasElement,
+  video: HTMLVideoElement,
+  event: FrameDetectionEvent,
+): void {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  const width = canvas.clientWidth || video.clientWidth || 640;
+  const height = canvas.clientHeight || video.clientHeight || 480;
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+
+  ctx.clearRect(0, 0, width, height);
+
+  const vw = video.videoWidth || width;
+  const vh = video.videoHeight || height;
+  const scale = Math.max(width / vw, height / vh);
+  const drawW = vw * scale;
+  const drawH = vh * scale;
+  const offsetX = (width - drawW) / 2;
+  const offsetY = (height - drawH) / 2;
+
+  const project = (pt: Point3D) => ({
+    // Mirror horizontally to match `.camera-video { transform: scaleX(-1); }` and `object-fit: cover`.
+    x: offsetX + (1 - pt.x) * drawW,
+    y: offsetY + pt.y * drawH,
+  });
+
+  const drawSkeleton = (
+    points: (Point3D | null)[] | null,
+    connections: ReadonlyArray<readonly [number, number]>,
+    color: string,
+    radius: number,
+  ) => {
+    if (!points || points.length === 0) return;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = "rgba(15, 23, 42, 0.7)";
+    ctx.lineWidth = 4.5;
+    ctx.beginPath();
+    for (const [a, b] of connections) {
+      const pa = points[a];
+      const pb = points[b];
+      if (!pa || !pb) continue;
+      const p1 = project(pa);
+      const p2 = project(pb);
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+    }
+    ctx.stroke();
+
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    for (const pt of points) {
+      if (!pt) continue;
+      const p = project(pt);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, radius + 1.5, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(15, 23, 42, 0.85)";
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.fill();
+    }
+  };
+
+  drawSkeleton(event.frame.pose, POSE_CONNECTIONS, "#38bdf8", 4.5);
+  drawSkeleton(event.frame.leftHand, HAND_CONNECTIONS, "#22c55e", 4);
+  drawSkeleton(event.frame.rightHand, HAND_CONNECTIONS, "#f59e0b", 4);
+}
+
 function makeId(): string {
   return crypto.randomUUID();
 }
@@ -184,12 +334,21 @@ export function PatientKiosk() {
   const [cameraBusy, setCameraBusy] = useState(false);
   const [recognitionState, setRecognitionState] = useState("idle");
   const [quality, setQuality] = useState<QualityHint>("hands_out_of_frame");
+  const [detectionStatus, setDetectionStatus] = useState<DetectionStatus>(EMPTY_DETECTION_STATUS);
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [decision, setDecision] = useState<Decision>("retry");
+  const [hasSignResult, setHasSignResult] = useState(false);
+  const [rawTopPredictions, setRawTopPredictions] = useState<Candidate[]>([]);
+  const [livePredictions, setLivePredictions] = useState<Candidate[]>([]);
+  const [liveDecision, setLiveDecision] = useState<Decision>("retry");
+  const [manualCaptureActive, setManualCaptureActive] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const recognizerRef = useRef<SignalCareRecognizer | null>(null);
   const cameraAttempt = useRef<symbol | null>(null);
+  const lastTelemetryRef = useRef<string>("");
+  const resultLockUntilRef = useRef<number>(0);
   const { online, pending, syncError } = useConnectivity("patient");
   const connectSocket = ["intake", "review", "waiting", "instructions"].includes(step);
 
@@ -246,21 +405,37 @@ export function PatientKiosk() {
     }
   }, [connectSocket, reloadCards, reloadData, sessionId]);
 
+  const clearOverlayCanvas = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    ctx?.clearRect(0, 0, canvas.width, canvas.height);
+  }, []);
+
   const releaseCamera = useCallback(() => {
     cameraAttempt.current = null;
+    lastTelemetryRef.current = "";
     recognizerRef.current?.stop();
     recognizerRef.current = null;
     streamRef.current?.getTracks().forEach((track) => track.stop());
     streamRef.current = null;
     if (videoRef.current) videoRef.current.srcObject = null;
-  }, []);
+    clearOverlayCanvas();
+  }, [clearOverlayCanvas]);
 
   useEffect(() => {
     if (step !== "intake") {
       setCameraActive(false);
       setCameraBusy(false);
+      setDetectionStatus(EMPTY_DETECTION_STATUS);
       setCandidates([]);
       setDecision("retry");
+      setHasSignResult(false);
+      setRawTopPredictions([]);
+      setLivePredictions([]);
+      setLiveDecision("retry");
+      setManualCaptureActive(false);
+      resultLockUntilRef.current = 0;
     }
     return releaseCamera;
   }, [releaseCamera, step]);
@@ -404,10 +579,15 @@ export function PatientKiosk() {
   async function startRecognition() {
     const video = videoRef.current;
     if (!video || cameraAttempt.current) return;
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraError("Camera access is not supported in this browser or non-HTTPS context. Continue with manual tap input.");
+      return;
+    }
     const attempt = Symbol();
     cameraAttempt.current = attempt;
     setCameraBusy(true);
     setCameraError("");
+    setDetectionStatus(EMPTY_DETECTION_STATUS);
     setRecognitionState(text.processing);
     try {
       const { SignalCareRecognizer } = await import("@signalcare/recognition");
@@ -426,19 +606,77 @@ export function PatientKiosk() {
       if (cameraAttempt.current !== attempt) return;
       const recognizer = new SignalCareRecognizer({
         modelUrl: "/models/sign_classifier_pruned_int8.onnx",
-        landmarkOptions: { delegate: "CPU" },
+        wasmPaths: "/ort/",
+        landmarkOptions: { delegate: "CPU", wasmRoot: "/mediapipe-wasm" },
       });
       recognizer.onQuality((hint) => {
         if (cameraAttempt.current !== attempt) return;
         setQuality(hint);
-        setRecognitionState(hint === "ok" ? "Ready for a sign" : hint === "too_dark" ? "More light is needed" : "Keep a hand in view");
+        if (Date.now() < resultLockUntilRef.current) return;
+        setRecognitionState(hint === "ok" ? "Ready — move your hands to sign" : hint === "too_dark" ? "More light is needed" : "Keep a hand in view");
+      });
+      recognizer.onFrame?.((event) => {
+        if (cameraAttempt.current !== attempt) return;
+        const canvas = canvasRef.current;
+        if (canvas && videoRef.current) {
+          drawLandmarksOverlay(canvas, videoRef.current, event);
+        }
+        const lConf = event.leftHandConfidence !== undefined ? Math.round(event.leftHandConfidence * 100) : undefined;
+        const rConf = event.rightHandConfidence !== undefined ? Math.round(event.rightHandConfidence * 100) : undefined;
+        const segFrames = event.segmentFrameCount ?? 0;
+        const isClassifying = Boolean(event.isClassifying);
+        const sig = `${event.leftHandDetected}-${event.rightHandDetected}-${event.poseDetected}-${event.segmentationState}-${segFrames}-${isClassifying}-${lConf ?? ""}-${rConf ?? ""}`;
+        if (sig !== lastTelemetryRef.current) {
+          lastTelemetryRef.current = sig;
+          setDetectionStatus({
+            leftHand: event.leftHandDetected,
+            rightHand: event.rightHandDetected,
+            pose: event.poseDetected,
+            segmentationState: event.segmentationState,
+            leftConfidence: lConf,
+            rightConfidence: rConf,
+            segmentFrameCount: segFrames,
+            isClassifying,
+          });
+          if (event.segmentationState === "SIGNING") {
+            resultLockUntilRef.current = 0;
+            setRecognitionState("Movement detected — signing");
+          } else if (isClassifying) {
+            setRecognitionState("Analyzing captured sign...");
+          } else if (event.quality === "ok" && Date.now() >= resultLockUntilRef.current) {
+            setRecognitionState("Hand detected — ready for sign");
+          }
+        }
+      });
+      recognizer.onLivePredictions?.((top3, nextDecision) => {
+        if (cameraAttempt.current !== attempt) return;
+        setLivePredictions(top3);
+        setLiveDecision(nextDecision);
       });
       recognizer.onCandidates((top3, nextDecision) => {
         if (cameraAttempt.current !== attempt) return;
-        setCandidates(top3.slice(0, nextDecision === "single" ? 1 : 2)
-          .filter(({ sign }) => sign !== "NO-SIGN" && sign !== "UNKNOWN"));
+        const actionable = top3
+          .slice(0, nextDecision === "single" ? 1 : nextDecision === "top2" ? 2 : 3)
+          .filter(({ sign }) => sign !== "NO-SIGN" && sign !== "UNKNOWN");
+        resultLockUntilRef.current = Date.now() + 5000;
+        setManualCaptureActive(false);
+        setHasSignResult(true);
+        setRawTopPredictions(top3);
+        setLivePredictions(top3);
+        setLiveDecision(nextDecision);
+        setCandidates(actionable);
         setDecision(nextDecision);
-        setRecognitionState(nextDecision === "retry" ? "No clear suggestion. Try again or use tap input." : text.candidate);
+        setRecognitionState(
+          nextDecision !== "retry" && actionable.length > 0
+            ? text.candidate
+            : actionable.length > 0
+              ? "Gesture analyzed — select a closest suggestion below or retry."
+              : "Not enough hand movement captured. Move your hands clearly or try manual capture."
+        );
+      });
+      recognizer.onError?.((err) => {
+        if (cameraAttempt.current !== attempt) return;
+        setCameraError(err.message || text.disconnect);
       });
       recognizerRef.current = recognizer;
       try {
@@ -447,20 +685,65 @@ export function PatientKiosk() {
         if (cameraAttempt.current !== attempt) recognizer.stop();
       }
       if (cameraAttempt.current !== attempt) return;
+      resultLockUntilRef.current = 0;
+      setHasSignResult(false);
+      setRawTopPredictions([]);
+      setLivePredictions([]);
+      setLiveDecision("retry");
+      setManualCaptureActive(false);
       setCameraActive(true);
       setCameraBusy(false);
     } catch (recognitionError) {
       if (cameraAttempt.current !== attempt) return;
-      setCameraError(recognitionError instanceof Error ? recognitionError.message : text.disconnect);
+      setCameraError(formatCameraError(recognitionError, text.disconnect));
       stopRecognition();
     }
+  }
+
+  function startManualCapture() {
+    if (!recognizerRef.current) return;
+    resultLockUntilRef.current = 0;
+    setHasSignResult(false);
+    setRawTopPredictions([]);
+    setLivePredictions([]);
+    setLiveDecision("retry");
+    setCandidates([]);
+    setDecision("retry");
+    setManualCaptureActive(true);
+    setRecognitionState("Manual sign capture active — perform sign, then click Analyze");
+    recognizerRef.current.manualStart();
+  }
+
+  function finishManualCapture() {
+    if (!recognizerRef.current) return;
+    setManualCaptureActive(false);
+    setRecognitionState("Analyzing captured sign...");
+    recognizerRef.current.manualDone();
+  }
+
+  function resetSignResult() {
+    resultLockUntilRef.current = 0;
+    setHasSignResult(false);
+    setRawTopPredictions([]);
+    setLivePredictions([]);
+    setLiveDecision("retry");
+    setCandidates([]);
+    setDecision("retry");
+    setRecognitionState("Ready for another sign");
   }
 
   function stopRecognition() {
     releaseCamera();
     setCameraActive(false);
     setCameraBusy(false);
+    setDetectionStatus(EMPTY_DETECTION_STATUS);
     setDecision("retry");
+    setHasSignResult(false);
+    setRawTopPredictions([]);
+    setLivePredictions([]);
+    setLiveDecision("retry");
+    setManualCaptureActive(false);
+    resultLockUntilRef.current = 0;
     setRecognitionState("Recognition stopped. Tap input remains available.");
     setCandidates([]);
   }
@@ -645,12 +928,16 @@ export function PatientKiosk() {
 
               <section className="recognition-panel panel">
                 <div className="panel-title"><span className="kiosk-step-icon"><Camera size={21} /></span><div><h2>Optional sign recognition</h2><p>{text.cameraLocal}</p></div></div>
-                <div hidden={!cameraActive}>
+                <div className="camera-stage" hidden={!cameraActive && !cameraBusy}>
                   <video ref={videoRef} className="camera-video" autoPlay muted playsInline aria-label="Your camera preview, processed on this device" />
+                  <canvas ref={canvasRef} className="camera-overlay" data-testid="landmark-canvas" aria-hidden="true" />
+                  {cameraBusy && !cameraActive && (
+                    <div className="camera-loading" role="status"><LoaderCircle className="spin" size={18} /><span>{text.processing}</span></div>
+                  )}
                 </div>
                 {!cameraActive ? (
                   <div className="recognition-off">
-                    <div className="camera-placeholder"><Camera size={30} /><span>Camera is off</span></div>
+                    {!cameraBusy && <div className="camera-placeholder"><Camera size={30} /><span>Camera is off</span></div>}
                     {cameraError && <Notice tone="warning">{cameraError}</Notice>}
                     <button className="button button--secondary button--wide" onClick={() => void startRecognition()} disabled={cameraBusy}>
                       {cameraBusy ? <LoaderCircle className="spin" size={17} /> : <Camera size={17} />}{text.camera}
@@ -659,8 +946,53 @@ export function PatientKiosk() {
                   </div>
                 ) : (
                   <div className="recognition-live">
-                    <div className="recognition-state" role="status"><span className={`quality-dot quality-dot--${quality}`} />{recognitionState}</div>
-                    <p className="privacy-caption"><LockKeyhole size={14} /> No video is uploaded or saved.</p>
+                    <div id="live-predictions" className="live-predictions-card" aria-live="polite">
+                      <h4>Live AI Predictions (Top 3)</h4>
+                      <div id="pred-1" className="live-pred-row live-pred-row--top">
+                        {livePredictions[0]
+                          ? `1. ${formatLiveSignLabel(livePredictions[0].sign, language)} (${(livePredictions[0].p * 100).toFixed(1)}%)`
+                          : "1. Waiting for data... (0.0%)"}
+                      </div>
+                      <div id="pred-2" className="live-pred-row">
+                        {livePredictions[1]
+                          ? `2. ${formatLiveSignLabel(livePredictions[1].sign, language)} (${(livePredictions[1].p * 100).toFixed(1)}%)`
+                          : "2. --- (0.0%)"}
+                      </div>
+                      <div id="pred-3" className="live-pred-row">
+                        {livePredictions[2]
+                          ? `3. ${formatLiveSignLabel(livePredictions[2].sign, language)} (${(livePredictions[2].p * 100).toFixed(1)}%)`
+                          : "3. --- (0.0%)"}
+                      </div>
+                      <div
+                        id="confidence-gate"
+                        className="live-confidence-gate"
+                        style={{ display: livePredictions.length > 0 && liveDecision === "retry" ? "block" : "none" }}
+                      >
+                        Low Confidence: Please Retry
+                      </div>
+                    </div>
+                    <div className="recognition-state" role="status"><span className={`quality-dot quality-dot--${quality}`} /><span>{recognitionState}</span></div>
+                    <div className="detection-telemetry" aria-label="Live landmark detection status">
+                      <StatusTag tone="green">Camera active</StatusTag>
+                      <StatusTag tone={detectionStatus.leftHand ? "green" : "amber"}>
+                        Left hand: {detectionStatus.leftHand ? (detectionStatus.leftConfidence !== undefined ? `${detectionStatus.leftConfidence}%` : "Detected") : "Not in view"}
+                      </StatusTag>
+                      <StatusTag tone={detectionStatus.rightHand ? "green" : "amber"}>
+                        Right hand: {detectionStatus.rightHand ? (detectionStatus.rightConfidence !== undefined ? `${detectionStatus.rightConfidence}%` : "Detected") : "Not in view"}
+                      </StatusTag>
+                      <StatusTag tone={detectionStatus.pose ? "blue" : "amber"}>
+                        Pose: {detectionStatus.pose ? "Tracked" : "Not in view"}
+                      </StatusTag>
+                      {(manualCaptureActive || detectionStatus.segmentationState === "SIGNING") && (
+                        <StatusTag tone="blue">
+                          Capturing sign{detectionStatus.segmentFrameCount > 0 ? `: ${detectionStatus.segmentFrameCount} frames` : "..."}
+                        </StatusTag>
+                      )}
+                      {detectionStatus.isClassifying && (
+                        <StatusTag tone="blue">Analyzing sign...</StatusTag>
+                      )}
+                    </div>
+                    {cameraError && <Notice tone="warning">{cameraError}</Notice>}
                     {candidates.length > 0 && decision !== "retry" && (
                       <div className="candidate-list">
                         <b>{text.candidate}</b>
@@ -671,7 +1003,53 @@ export function PatientKiosk() {
                         ))}
                       </div>
                     )}
-                    {decision === "retry" && <button className="button button--secondary button--wide" onClick={() => { setCandidates([]); setRecognitionState("Ready for another sign"); }}><RotateCcw size={16} />{text.retry}</button>}
+                    {hasSignResult && decision === "retry" && (
+                      <div className="recognition-low-confidence" role="region" aria-label="Captured sign low confidence predictions">
+                        <b>Sign analyzed — low confidence</b>
+                        <p>Model confidence was too low to auto-suggest a symptom. Review the top predictions below, retry signing, or choose manually on the left.</p>
+                        {rawTopPredictions.length > 0 && (
+                          <ul className="prediction-readout">
+                            {rawTopPredictions.map((pred) => (
+                              <li key={pred.sign}>
+                                <span>{formatLiveSignLabel(pred.sign, language)}</span>
+                                <span>{Math.round(pred.p * 100)}%</span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    )}
+                    <div className="capture-controls">
+                      {manualCaptureActive || detectionStatus.segmentationState === "SIGNING" ? (
+                        <button type="button" className="button button--primary button--wide" onClick={finishManualCapture}>
+                          Analyze captured sign now
+                        </button>
+                      ) : detectionStatus.leftHand || detectionStatus.rightHand ? (
+                        <div className="capture-controls-split">
+                          <button type="button" className="button button--primary" onClick={finishManualCapture}>
+                            Analyze gesture now
+                          </button>
+                          <button type="button" className="button button--secondary" onClick={startManualCapture}>
+                            Start manual capture
+                          </button>
+                        </div>
+                      ) : (
+                        <button type="button" className="button button--secondary button--wide" onClick={startManualCapture}>
+                          Start sign capture (manual)
+                        </button>
+                      )}
+                    </div>
+                    {!hasSignResult && (
+                      <p className="recognition-guide">
+                        Perform a gesture in front of the camera and pause briefly, or tap <strong>Analyze gesture now</strong> / <strong>Start sign capture</strong> to get suggestions.
+                      </p>
+                    )}
+                    {hasSignResult && decision === "retry" && (
+                      <button type="button" className="button button--secondary button--wide" onClick={resetSignResult}>
+                        <RotateCcw size={16} />{text.retry}
+                      </button>
+                    )}
+                    <p className="privacy-caption"><LockKeyhole size={14} /> No video is uploaded or saved.</p>
                     <button className="button button--quiet button--wide" onClick={stopRecognition}>Stop camera</button>
                     <Notice tone="warning">{text.modelCaution}</Notice>
                   </div>
@@ -825,6 +1203,13 @@ function ReviewColumn({
       ))}
     </section>
   );
+}
+
+function formatLiveSignLabel(sign: string, language: "en" | "hi"): string {
+  if (sign === "NO-SIGN") return language === "hi" ? "विराम (NO-SIGN)" : "Rest (NO-SIGN)";
+  if (sign === "UNKNOWN") return language === "hi" ? "अज्ञात (UNKNOWN)" : "Unrecognized (UNKNOWN)";
+  const localized = LABELS[sign]?.[language];
+  return localized ? `${localized} (${sign})` : sign;
 }
 
 function fieldLabel(name: string): string {

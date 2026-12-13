@@ -10,11 +10,30 @@ export interface Candidate {
 export type QualityListener = (hint: QualityHint) => void;
 export type CandidatesListener = (top3: Candidate[], decision: Decision) => void;
 
+export interface FrameDetectionEvent {
+  frame: LandmarkFrame;
+  quality: QualityHint;
+  segmentationState: SegmentationState;
+  leftHandDetected: boolean;
+  rightHandDetected: boolean;
+  poseDetected: boolean;
+  leftHandConfidence?: number;
+  rightHandConfidence?: number;
+  segmentFrameCount?: number;
+  isClassifying?: boolean;
+}
+
+export type FrameListener = (event: FrameDetectionEvent) => void;
+export type ErrorListener = (error: Error) => void;
+
 export interface Recognizer {
   start(videoElement: HTMLVideoElement): Promise<void>;
   stop(): void;
   onQuality(listener: QualityListener): () => void;
   onCandidates(listener: CandidatesListener): () => void;
+  onLivePredictions?(listener: CandidatesListener): () => void;
+  onFrame?(listener: FrameListener): () => void;
+  onError?(listener: ErrorListener): () => void;
   manualStart(): void;
   manualDone(): void;
 }

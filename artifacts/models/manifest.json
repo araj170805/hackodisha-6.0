@@ -1,7 +1,7 @@
 {
   "baseline_params": 350138,
-  "pruned_params": 98282,
-  "keep_ratio": 0.5,
+  "pruned_params": 182015,
+  "keep_ratio": 0.7,
   "models": {
     "baseline_fp32": "artifacts\\models\\sign_classifier_fp32.onnx",
     "pruned_fp32": "artifacts\\models\\sign_classifier_pruned_fp32.onnx",
