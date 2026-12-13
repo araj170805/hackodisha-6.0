@@ -20,9 +20,18 @@
     <h1>SignalCare — In-App Landmark Capture Tool</h1>
     <p class="notice">Privacy guarantee: MediaPipe Hand &amp; Pose landmarks only. Zero video frames or blobs are stored or exported.</p>
     <div class="grid">
-      <div class="stage">
-        <video id="camera" muted playsinline></video>
-        <canvas id="overlay"></canvas>
+      <div>
+        <div class="stage">
+          <video id="camera" muted playsinline></video>
+          <canvas id="overlay"></canvas>
+        </div>
+        <div id="live-predictions" style="margin: 20px auto; max-width: 640px; background: #f8f9fa; padding: 15px; border-radius: 8px; border: 1px solid #ddd;">
+          <h4 style="margin-top: 0; color: #333;">🔮 Live AI Predictions (Top 3)</h4>
+          <div id="pred-1" style="font-size: 18px; font-weight: bold; color: #2196F3; margin: 5px 0;">1. Waiting for data... (0.0%)</div>
+          <div id="pred-2" style="font-size: 16px; color: #666; margin: 5px 0;">2. --- (0.0%)</div>
+          <div id="pred-3" style="font-size: 16px; color: #666; margin: 5px 0;">3. --- (0.0%)</div>
+          <div id="confidence-gate" style="margin-top: 10px; font-weight: bold; color: #f44336; display: none;">⚠️ Low Confidence: Please Retry</div>
+        </div>
       </div>
       <div>
         <div id="status">Idle</div>

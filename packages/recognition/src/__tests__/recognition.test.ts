@@ -13,6 +13,7 @@ import {
   normalizeFrame,
   SegmentationStateMachine,
   SEQUENCE_LENGTH,
+  SignalCareRecognizer,
   softmax,
   validateCaptureExport,
   type LandmarkFrame,
@@ -216,5 +217,155 @@ describe('ONNX Runtime Web Inference Parity', () => {
       expect(Math.abs(sum - 1.0)).toBeLessThan(1e-4);
       await session.release();
     }
+  });
+});
+
+describe('LandmarkExtractor Timestamp Monotonicity & Recognizer Frame/Error Listeners', () => {
+  it('guarantees strictly monotonic timestamps passed to MediaPipe detectForVideo', async () => {
+    const { LandmarkExtractor } = await import('../landmarks.js');
+    const seenTs: number[] = [];
+    const ext = new LandmarkExtractor() as unknown as {
+      handLandmarker: { detectForVideo: (_v: unknown, ts: number) => { landmarks: unknown[]; handedness: unknown[] }; close: () => void };
+      poseLandmarker: { detectForVideo: (_v: unknown, ts: number) => { landmarks: unknown[] }; close: () => void };
+      extract: (v: unknown, ts: number) => { frame: { tMs: number } };
+      close: () => void;
+    };
+    ext.handLandmarker = {
+      detectForVideo: (_v, ts) => { seenTs.push(ts); return { landmarks: [], handedness: [] }; },
+      close: () => {},
+    };
+    ext.poseLandmarker = {
+      detectForVideo: () => ({ landmarks: [] }),
+      close: () => {},
+    };
+
+    const dummyVideo = {} as HTMLVideoElement;
+    ext.extract(dummyVideo, 100);
+    ext.extract(dummyVideo, 100);
+    ext.extract(dummyVideo, 95);
+    expect(seenTs).toEqual([100, 101, 102]);
+    ext.close();
+  });
+
+  it('tolerates duplicate 60Hz camera frames when entering SIGNING and reports segmentFrameCount', () => {
+    const sm = new SegmentationStateMachine();
+    let t = 0;
+    const offsets = [0, 0.03, 0.03, 0.06, 0.06, 0.09, 0.09, 0.12, 0.12, 0.15];
+    for (const off of offsets) {
+      sm.push(makeFrame((t += 16), off));
+    }
+    expect(sm.getState()).toBe('SIGNING');
+    expect(sm.getSegmentFrameCount()).toBeGreaterThan(0);
+
+    let completed: LandmarkFrame[] | null = null;
+    for (let i = 0; i < 8; i++) {
+      const seg = sm.push(makeFrame((t += 33), 0.15));
+      if (seg) completed = seg;
+    }
+    expect(completed).not.toBeNull();
+    expect(completed!.length).toBeGreaterThanOrEqual(5);
+    expect(sm.getState()).toBe('IDLE');
+  });
+
+  it('ignores z-depth jitter / single-hand blink when detecting stillness and supports IDLE manualDone fallback', () => {
+    const sm = new SegmentationStateMachine();
+    let t = 0;
+    // Enter SIGNING with moving 2D hands
+    for (let i = 0; i < 6; i++) {
+      sm.push(makeFrame((t += 33), i * 0.04));
+    }
+    expect(sm.getState()).toBe('SIGNING');
+
+    // Hold X/Y still while z-depth jitters strongly and hand drops out for 1 frame
+    let completed: LandmarkFrame[] | null = null;
+    for (let i = 0; i < 5; i++) {
+      const f = makeFrame((t += 33), 0.2, 120, i !== 2);
+      if (f.rightHand) {
+        for (const pt of f.rightHand) pt.z = i % 2 === 0 ? -0.05 : 0.05;
+      }
+      const seg = sm.push(f);
+      if (seg) completed = seg;
+    }
+    expect(completed).not.toBeNull();
+    expect(sm.getState()).toBe('IDLE');
+
+    // Moving hands slightly in IDLE populates recentHandFrames so manualDone() captures them
+    for (let i = 0; i < 6; i++) {
+      sm.push(makeFrame((t += 33), 0.005 * i));
+    }
+    expect(sm.getState()).toBe('IDLE');
+    const recent = sm.manualDone();
+    expect(recent).not.toBeNull();
+    expect(recent!.length).toBe(6);
+  });
+
+  it('runs end-to-end auto-segmentation, live predictions, and manualDone classification against real pruned INT8 ONNX', async () => {
+    const modelPath = resolve(__dirname, '../../../../artifacts/models/sign_classifier_pruned_int8.onnx');
+    const recognizer = new SignalCareRecognizer({
+      modelUrl: modelPath,
+      executionProviders: ['cpu'],
+      minFrameIntervalMs: 0,
+      liveMinFrames: 5,
+      livePredictionIntervalMs: 0,
+    });
+
+    let frameIndex = 0;
+    const trajectory = [
+      0, 0, 0.03, 0.06, 0.09, 0.12, 0.15, 0.18,
+      0.18, 0.18, 0.18, 0.18, 0.18, 0.18, 0.18,
+    ];
+    const priv = recognizer as unknown as {
+      extractor: { extract: (_v: unknown, ts: number) => { frame: LandmarkFrame; quality: 'ok' }; close: () => void };
+      classifier: { init: () => Promise<void> };
+      videoElement: HTMLVideoElement | null;
+      tick: () => void;
+    };
+    await priv.classifier.init();
+    priv.extractor = {
+      extract: (_v, ts) => {
+        const offset = trajectory[Math.min(frameIndex, trajectory.length - 1)]!;
+        frameIndex += 1;
+        return { frame: makeFrame(ts, offset), quality: 'ok' };
+      },
+      close: () => {},
+    };
+    priv.videoElement = { readyState: 4, videoWidth: 640, videoHeight: 480, ended: false } as HTMLVideoElement;
+
+    const events: { state: string; count: number | undefined }[] = [];
+    const results: { top3: { sign: string; p: number }[]; decision: string }[] = [];
+    const liveResults: { top3: { sign: string; p: number }[]; decision: string }[] = [];
+    recognizer.onFrame((ev) => events.push({ state: ev.segmentationState, count: ev.segmentFrameCount }));
+    recognizer.onCandidates((top3, decision) => results.push({ top3, decision }));
+    recognizer.onLivePredictions((top3, decision) => liveResults.push({ top3, decision }));
+
+    for (let i = 0; i < trajectory.length; i++) {
+      priv.tick();
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    // Wait for async ONNX classification Promise to resolve
+    await new Promise((r) => setTimeout(r, 80));
+
+    expect(liveResults.length).toBeGreaterThanOrEqual(1);
+    expect(liveResults[0]!.top3.length).toBe(3);
+    expect(events.some((e) => e.state === 'SIGNING' && (e.count ?? 0) > 0)).toBe(true);
+    expect(results.length).toBeGreaterThanOrEqual(1);
+    const autoRes = results[0]!;
+    expect(autoRes.top3.length).toBe(3);
+    for (const c of autoRes.top3) {
+      expect(CLASSES).toContain(c.sign);
+      expect(Number.isFinite(c.p)).toBe(true);
+      expect(c.p).toBeGreaterThanOrEqual(0);
+      expect(c.p).toBeLessThanOrEqual(1);
+    }
+
+    // Manual trigger test
+    recognizer.manualStart();
+    for (let i = 0; i < 6; i++) priv.tick();
+    recognizer.manualDone();
+    await new Promise((r) => setTimeout(r, 80));
+
+    expect(results.length).toBeGreaterThanOrEqual(2);
+    expect(results[1]!.top3.length).toBe(3);
+    recognizer.stop();
   });
 });
