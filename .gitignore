@@ -34,3 +34,6 @@ htmlcov/
 *.mov
 *.avi
 data/include_raw/
+takes/
+ml/data/processed/
+ml/checkpoints/
