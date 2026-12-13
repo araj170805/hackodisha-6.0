@@ -1,4 +1,4 @@
-import { createReadStream, copyFileSync, mkdirSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { createReadStream, copyFileSync, mkdirSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
@@ -7,6 +7,41 @@ import { defineConfig, type Plugin } from "vite";
 const frontendRoot = dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = resolve(frontendRoot, "..");
 const modelNames = ["sign_classifier_pruned_int8.onnx"];
+const ortDistDir = resolve(frontendRoot, "node_modules", "onnxruntime-web", "dist");
+const mpWasmDir = resolve(frontendRoot, "node_modules", "@mediapipe", "tasks-vision", "wasm");
+
+function copyMatchingFiles(srcDir: string, dstDir: string, predicate: (name: string) => boolean) {
+  if (!existsSync(srcDir)) return;
+  mkdirSync(dstDir, { recursive: true });
+  for (const entry of readdirSync(srcDir)) {
+    if (predicate(entry)) {
+      copyFileSync(resolve(srcDir, entry), resolve(dstDir, entry));
+    }
+  }
+}
+
+function serveStaticDir(prefix: string, dir: string, allowed: (name: string) => boolean) {
+  return (request: { url?: string }, response: { statusCode: number; setHeader: (k: string, v: string) => void; end: (msg?: string) => void }, next: () => void) => {
+    const requested = basename((request.url ?? "").split("?")[0] ?? "");
+    if (!requested || !allowed(requested)) {
+      next();
+      return;
+    }
+    const filePath = resolve(dir, requested);
+    if (!existsSync(filePath)) {
+      next();
+      return;
+    }
+    if (requested.endsWith(".wasm")) {
+      response.setHeader("Content-Type", "application/wasm");
+    } else if (requested.endsWith(".mjs") || requested.endsWith(".js")) {
+      response.setHeader("Content-Type", "text/javascript; charset=utf-8");
+    } else {
+      response.setHeader("Content-Type", "application/octet-stream");
+    }
+    createReadStream(filePath).pipe(response as unknown as NodeJS.WritableStream);
+  };
+}
 
 function recognitionAssets(): Plugin {
   return {
@@ -27,6 +62,8 @@ function recognitionAssets(): Plugin {
         response.setHeader("Content-Type", "application/octet-stream");
         createReadStream(modelPath).pipe(response);
       });
+      server.middlewares.use("/ort", serveStaticDir("/ort", ortDistDir, (n) => n.startsWith("ort-wasm") && (n.endsWith(".wasm") || n.endsWith(".mjs") || n.endsWith(".js"))));
+      server.middlewares.use("/mediapipe-wasm", serveStaticDir("/mediapipe-wasm", mpWasmDir, (n) => n.startsWith("vision_wasm") && (n.endsWith(".wasm") || n.endsWith(".js"))));
     },
     closeBundle() {
       const modelDirectory = resolve(frontendRoot, "dist", "models");
@@ -37,6 +74,8 @@ function recognitionAssets(): Plugin {
           copyFileSync(source, resolve(modelDirectory, modelName));
         }
       }
+      copyMatchingFiles(ortDistDir, resolve(frontendRoot, "dist", "ort"), (n) => n.startsWith("ort-wasm") && (n.endsWith(".wasm") || n.endsWith(".mjs") || n.endsWith(".js")));
+      copyMatchingFiles(mpWasmDir, resolve(frontendRoot, "dist", "mediapipe-wasm"), (n) => n.startsWith("vision_wasm") && (n.endsWith(".wasm") || n.endsWith(".js")));
     },
   };
 }
@@ -74,6 +113,9 @@ export default defineConfig({
       "@mediapipe/tasks-vision": resolve(frontendRoot, "node_modules", "@mediapipe", "tasks-vision"),
       "onnxruntime-web": resolve(frontendRoot, "node_modules", "onnxruntime-web"),
     },
+  },
+  optimizeDeps: {
+    exclude: ["onnxruntime-web"],
   },
   server: {
     port: 5173,
