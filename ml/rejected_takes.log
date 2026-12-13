@@ -1,0 +1,16 @@
+session_S01.json	index=10	signer=S01	sign=HELP	hand_frames=12	reason=lt_15_hand_frames
+session_S01.json	index=121	signer=S01	sign=NO-SIGN	hand_frames=5	reason=lt_15_hand_frames
+session_S01.json	index=122	signer=S01	sign=NO-SIGN	hand_frames=11	reason=lt_15_hand_frames
+session_S01.json	index=139	signer=S01	sign=UNKNOWN	hand_frames=12	reason=lt_15_hand_frames
+session_S03.json	index=3	signer=S03	sign=PAIN	hand_frames=0	reason=lt_15_hand_frames
+session_S03.json	index=4	signer=S03	sign=PAIN	hand_frames=3	reason=lt_15_hand_frames
+session_S03.json	index=35	signer=S03	sign=STOMACH	hand_frames=12	reason=lt_15_hand_frames
+session_S03.json	index=36	signer=S03	sign=STOMACH	hand_frames=12	reason=lt_15_hand_frames
+session_S03.json	index=37	signer=S03	sign=STOMACH	hand_frames=11	reason=lt_15_hand_frames
+session_S03.json	index=38	signer=S03	sign=STOMACH	hand_frames=10	reason=lt_15_hand_frames
+session_S03.json	index=39	signer=S03	sign=STOMACH	hand_frames=12	reason=lt_15_hand_frames
+session_S03.json	index=47	signer=S03	sign=BREATHLESS	hand_frames=14	reason=lt_15_hand_frames
+session_S03.json	index=49	signer=S03	sign=BREATHLESS	hand_frames=13	reason=lt_15_hand_frames
+session_S03.json	index=103	signer=S03	sign=YES	raw_frames=8	reason=lt_10_raw_frames
+session_S03.json	index=132	signer=S03	sign=NO-SIGN	raw_frames=9	reason=lt_10_raw_frames
+session_S03.json	index=139	signer=S03	sign=NO-SIGN	hand_frames=7	reason=lt_15_hand_frames

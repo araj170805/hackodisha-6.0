@@ -1,0 +1,4 @@
+signer_code,handedness,fluency,source,split
+S01,right,none,team imitation,train
+S03,left,none,team imitation,val
+S05,right,none,team imitation,test

@@ -1,41 +1,41 @@
 {
-  "is_synthetic_only": true,
+  "is_synthetic_only": false,
   "results": [
     {
       "variant": "baseline_fp32",
       "model_path": "artifacts\\models\\sign_classifier_fp32.onnx",
       "param_count": 350138,
       "file_size_kb": 1364.37,
-      "load_time_ms_median": 3.157,
-      "inference_ms_mean": 0.285,
-      "inference_ms_p95": 0.475,
-      "unseen_signer_top1": 1.0,
-      "unseen_signer_top3": 1.0,
-      "test_samples": 208
+      "load_time_ms_median": 3.792,
+      "inference_ms_mean": 0.385,
+      "inference_ms_p95": 0.426,
+      "unseen_signer_top1": 0.2917,
+      "unseen_signer_top3": 0.5917,
+      "test_samples": 120
     },
     {
       "variant": "pruned_fp32",
       "model_path": "artifacts\\models\\sign_classifier_pruned_fp32.onnx",
       "param_count": 98282,
       "file_size_kb": 384.03,
-      "load_time_ms_median": 1.795,
-      "inference_ms_mean": 0.089,
-      "inference_ms_p95": 0.125,
-      "unseen_signer_top1": 1.0,
-      "unseen_signer_top3": 1.0,
-      "test_samples": 208
+      "load_time_ms_median": 2.929,
+      "inference_ms_mean": 0.154,
+      "inference_ms_p95": 0.17,
+      "unseen_signer_top1": 0.1667,
+      "unseen_signer_top3": 0.3583,
+      "test_samples": 120
     },
     {
       "variant": "pruned_int8",
       "model_path": "artifacts\\models\\sign_classifier_pruned_int8.onnx",
       "param_count": 98282,
-      "file_size_kb": 112.51,
-      "load_time_ms_median": 6.98,
-      "inference_ms_mean": 0.156,
-      "inference_ms_p95": 0.306,
-      "unseen_signer_top1": 1.0,
-      "unseen_signer_top3": 1.0,
-      "test_samples": 208
+      "file_size_kb": 112.64,
+      "load_time_ms_median": 9.656,
+      "inference_ms_mean": 0.243,
+      "inference_ms_p95": 0.357,
+      "unseen_signer_top1": 0.1667,
+      "unseen_signer_top3": 0.3583,
+      "test_samples": 120
     }
   ]
 }
